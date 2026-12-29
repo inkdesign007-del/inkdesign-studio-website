@@ -660,10 +660,7 @@
 
         <div class="notice">
           <strong>What happens next?</strong><br>
-          Step 1: Choose your package and complete the form. Step 2: Review your
-          details. Step 3: Continue to the matching Razorpay payment page.
-          Your form details and uploaded files are not automatically sent or saved
-          by this page, so please keep your information available for follow-up.
+          <span id="checkoutNotice">Choose your package and review your requirements before continuing to payment.</span>
         </div>
 
         <button class="btn" type="submit">Review My Design Details</button>
@@ -671,7 +668,7 @@
         <div id="reviewPanel" class="notice" style="display:none;margin-top:20px;">
           <h3 style="margin-top:0;">Review your details</h3>
           <div id="reviewDetails"></div>
-          <p class="hint">Please check the details above. Continuing will open Razorpay in a new tab. Your form details and selected files are not transmitted with the payment.</p>
+          <p class="hint" id="reviewHint">Please check the details above. Continuing will open Razorpay in a new tab. Your form details and selected files are not transmitted with the payment.</p>
           <a id="paymentButton" class="btn" href="#" target="_blank" rel="noopener">Continue to Payment</a>
           <button class="btn" id="editDetailsButton" type="button" style="margin-left:8px;">Edit Details</button>
         </div>
@@ -691,75 +688,119 @@
 </footer>
 
 <script>
+  const STARTER = "Starter Report - 199";
+  const INSTANT_REPORT_ENDPOINT = "https://script.google.com/macros/s/AKfycbyAoxTwydsne9R0xlZTYklTltWtAFDRlT5M9FS5x60kBmRbPcWajU80okWQDuxpwqGp/exec";
   const paymentLinks = {
-    "Starter Report - 199": "https://rzp.io/rzp/plan199",
     "Basic Layout Planning - 999": "https://rzp.io/rzp/basicplan999",
     "Detailed Design - 4999": "https://rzp.io/rzp/standard4999",
     "Premium Design - 9999": "https://rzp.io/rzp/Premiumplan9999"
   };
   const packagePrices = {
-    "Starter Report - 199": "₹199",
+    [STARTER]: "₹199",
     "Basic Layout Planning - 999": "₹999",
     "Detailed Design - 4999": "₹4,999",
     "Premium Design - 9999": "₹9,999"
   };
-
-  // Package buttons keep the original journey: select package and scroll to form.
-  document.querySelectorAll("[data-package]").forEach(function(button) {
+  const form = document.getElementById("designEnquiry");
+  const el = id => document.getElementById(id);
+  const fields = ["package", "name", "phone", "email", "location", "property", "stage", "area", "rooms", "budget", "style", "requirements"];
+  const limits = {name:100, email:254, location:150, property:100, stage:100, area:10, rooms:100, budget:100, style:100, requirements:2000};
+  let reviewed = null, reference = null, fingerprint = null, submitting = false;
+  const data = () => Object.fromEntries(fields.map(id => [id, el(id).value.trim()]));
+  const hasFiles = () => el("layoutFile").files.length || el("roomPhotos").files.length;
+  function setNotice() {
+    const starter = el("package").value === STARTER;
+    el("checkoutNotice").textContent = starter
+      ? "Review your details and continue to secure checkout. Your written requirements will be saved for your personalised ₹199 starter report before payment. Floor plans and room photos are not included in this package; please keep these files for any future design service. Your report will be sent to the email address you provide after verified payment."
+      : "Step 1: Choose your package and complete the form. Step 2: Review your details. Step 3: Continue to the matching Razorpay payment page. Your form details and uploaded files are not automatically sent or saved by this page, so please keep your information available for follow-up.";
+    el("layoutFile").disabled = starter;
+    el("roomPhotos").disabled = starter;
+    if (starter && hasFiles()) {
+      const clear = document.createElement("button"); clear.type = "button"; clear.className = "btn"; clear.style.marginTop = "8px"; clear.textContent = "Remove selected files for Starter Report";
+      clear.addEventListener("click", () => { el("layoutFile").value = ""; el("roomPhotos").value = ""; invalidate(); });
+      el("checkoutNotice").appendChild(document.createElement("br")); el("checkoutNotice").appendChild(clear);
+    }
+  }
+  function invalidate() {
+    reviewed = null;
+    el("reviewPanel").style.display = "none";
+    el("paymentButton").href = "#";
+    el("formMessage").textContent = "";
+    setNotice();
+  }
+  function validateStarter(d) {
+    const phone = d.phone.replace(/[^0-9]/g, "");
+    if (!/^(91)?[6-9][0-9]{9}$/.test(phone)) return "Please enter a valid Indian mobile number.";
+    for (const key of Object.keys(limits)) {
+      if (d[key].length > limits[key] || (!d[key] && !["area", "requirements"].includes(key))) return "Please check the " + key + " field.";
+    }
+    if (d.area && (!/^\d+(\.\d+)?$/.test(d.area) || Number(d.area) < 1 || Number(d.area) > 1000000)) return "Please check the approximate area.";
+    if (hasFiles()) return "The ₹199 report uses written details only. Please remove the selected files using the button in the checkout notice.";
+    return "";
+  }
+  document.querySelectorAll("[data-package]").forEach(button => {
     button.addEventListener("click", function() {
-      document.getElementById("package").value = this.dataset.package;
-      document.getElementById("reviewPanel").style.display = "none";
+      el("package").value = this.dataset.package;
+      invalidate();
     });
   });
-
-  const form = document.getElementById("designEnquiry");
+  form.addEventListener("input", invalidate);
+  form.addEventListener("change", invalidate);
+  setNotice();
   form.addEventListener("submit", function(event) {
     event.preventDefault();
-    if (!form.reportValidity()) return;
-
-    const selectedPackage = document.getElementById("package").value;
-    const paymentUrl = paymentLinks[selectedPackage];
-    const reviewPanel = document.getElementById("reviewPanel");
-    const reviewDetails = document.getElementById("reviewDetails");
-    const paymentButton = document.getElementById("paymentButton");
-    const message = document.getElementById("formMessage");
-
-    if (!paymentUrl) {
-      message.textContent = "Please select a design package before continuing.";
-      return;
+    if (submitting || !form.reportValidity()) return;
+    const d = data(), starter = d.package === STARTER;
+    if (!packagePrices[d.package]) { el("formMessage").textContent = "Please select a design package before continuing."; return; }
+    const error = starter ? validateStarter(d) : "";
+    if (error) { el("formMessage").textContent = error; return; }
+    if (starter) {
+      const key = JSON.stringify(d);
+      if (key !== fingerprint || !reference) {
+        if (!window.crypto || !window.crypto.getRandomValues) { el("formMessage").textContent = "Secure checkout is unavailable in this browser."; return; }
+        reference = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,"0")).join("");
+        fingerprint = key;
+      }
     }
-
-    const fields = [
-      ["Package", selectedPackage.replace(/ - \d+$/, "")],
-      ["Price", packagePrices[selectedPackage]],
-      ["Name", document.getElementById("name").value.trim()],
-      ["WhatsApp / mobile", document.getElementById("phone").value.trim()],
-      ["Email", document.getElementById("email").value.trim()],
-      ["Property type", document.getElementById("propertyType")?.value || ""],
-      ["Project location", document.getElementById("location")?.value || ""],
-      ["Specific needs", document.getElementById("requirements").value.trim()]
-    ].filter(function(item) { return item[1]; });
-
-    reviewDetails.replaceChildren();
-    fields.forEach(function(item) {
-      const row = document.createElement("p");
-      row.style.margin = "8px 0";
-      const label = document.createElement("strong");
-      label.textContent = item[0] + ": ";
-      row.appendChild(label);
-      row.appendChild(document.createTextNode(item[1]));
-      reviewDetails.appendChild(row);
+    reviewed = d;
+    const display = [["Package", d.package.replace(/ - \d+$/, "")], ["Price", packagePrices[d.package]], ["Name",d.name], ["WhatsApp / mobile",d.phone], ["Email",d.email], ["Property type",d.property], ["Project location",d.location], ["Project stage",d.stage], ["Approximate area",d.area ? d.area+" sq. ft." : ""], ["Spaces to design",d.rooms], ["Budget",d.budget], ["Design style",d.style], ["Specific needs",d.requirements]];
+    el("reviewDetails").replaceChildren();
+    display.filter(item => item[1]).forEach(item => {
+      const row = document.createElement("p"); row.style.margin = "8px 0";
+      const label = document.createElement("strong"); label.textContent = item[0] + ": ";
+      row.appendChild(label); row.appendChild(document.createTextNode(item[1])); el("reviewDetails").appendChild(row);
     });
-
-    paymentButton.href = paymentUrl;
-    reviewPanel.style.display = "block";
-    message.textContent = "Please review your details below. When ready, continue to the matching Razorpay payment page.";
-    reviewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+    el("paymentButton").href = starter ? "#" : paymentLinks[d.package];
+    el("paymentButton").target = starter ? "_self" : "_blank";
+    el("reviewHint").textContent = starter ? "Continuing securely saves your written details and prepares your unique ₹199 Razorpay payment link. No payment is taken until you complete checkout." : "Please check the details above. Continuing will open Razorpay in a new tab. Your form details and selected files are not transmitted with the payment.";
+    el("reviewPanel").style.display = "block";
+    el("formMessage").textContent = "Please review your details below before continuing to payment.";
+    el("reviewPanel").scrollIntoView({behavior:"smooth",block:"start"});
   });
-
-  document.getElementById("editDetailsButton").addEventListener("click", function() {
-    document.getElementById("reviewPanel").style.display = "none";
-    document.getElementById("name").focus();
+  el("paymentButton").addEventListener("click", function(event) {
+    const d = data();
+    if (!reviewed || JSON.stringify(d) !== JSON.stringify(reviewed) || !form.reportValidity() || submitting) { event.preventDefault(); return; }
+    if (d.package !== STARTER) return;
+    event.preventDefault();
+    const error = validateStarter(d);
+    if (error || !reference) { el("formMessage").textContent = error || "Please review your details again."; return; }
+    submitting = true;
+    this.setAttribute("aria-disabled", "true");
+    this.textContent = "Preparing secure checkout…";
+    el("formMessage").textContent = "Saving your details and preparing your secure payment link. Please wait.";
+    const post = document.createElement("form");
+    post.method = "POST"; post.action = INSTANT_REPORT_ENDPOINT; post.target = "_self"; post.hidden = true;
+    Object.entries({...d,request_id:reference}).forEach(([name,value]) => {
+      const input = document.createElement("input"); input.type = "hidden"; input.name = name; input.value = value; post.appendChild(input);
+    });
+    document.body.appendChild(post);
+    HTMLFormElement.prototype.submit.call(post);
+  });
+  el("editDetailsButton").addEventListener("click", function() {
+    invalidate(); el("name").focus();
+  });
+  window.addEventListener("pageshow", function() {
+    submitting = false; el("paymentButton").removeAttribute("aria-disabled"); el("paymentButton").textContent = "Continue to Payment"; setNotice();
   });
 </script>
 
